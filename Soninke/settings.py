@@ -136,3 +136,4 @@ else:
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
+GROQ_API_KEY = os.getenv('GROQ_API_KEY')

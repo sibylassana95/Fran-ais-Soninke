@@ -70,14 +70,11 @@
             <span id="charCount" class="text-xs text-gray-400">0/500</span>
           </div>
 
-          <!-- Suggestions Dropdown -->
-          <div id="suggestionsContainer" class="hidden px-4 pb-3">
-            <select
-              id="suggestions"
-              class="w-full px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-sm text-gray-600 dark:text-gray-300 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-            >
-              <option value="">💡 Suggestions...</option>
-            </select>
+          <!-- Autocomplete Dropdown -->
+          <div id="autocompleteContainer" class="hidden px-4 pb-3">
+            <div id="autocompleteList"
+              class="w-full rounded-xl border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 shadow-lg overflow-hidden divide-y divide-gray-100 dark:divide-gray-700">
+            </div>
           </div>
         </div>
 
@@ -98,7 +95,18 @@
                     <i class="fas fa-volume-up"></i>
                     <span class="text-sm font-medium">Écouter</span>
                   </button>
+                  {% if ia_utilisee %}
+                  <span class="flex items-center gap-1 px-3 py-1 rounded-full bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 text-xs font-medium">
+                    <i class="fas fa-robot text-xs"></i> Traduit par IA
+                  </span>
+                  {% endif %}
                 </div>
+                {% if ia_utilisee %}
+                <p class="text-xs text-gray-400 dark:text-gray-500 mt-2">
+                  <i class="fas fa-info-circle me-1"></i>Ce mot n'est pas encore dans notre dictionnaire. Traduction générée par IA — peut être approximative.
+                  <a href="{% url 'contribution' %}" class="text-blue-500 hover:underline ml-1">Contribuer une traduction officielle →</a>
+                </p>
+                {% endif %}
               </div>
             {% else %}
               <div class="flex flex-col items-center justify-center h-40 text-gray-400 dark:text-gray-500">
@@ -209,8 +217,14 @@
   const directionInput = document.getElementById('direction');
   const lang1 = document.getElementById('lang1');
   const lang2 = document.getElementById('lang2');
-  
-  // Initialize colors based on direction
+  const autocompleteContainer = document.getElementById('autocompleteContainer');
+  const autocompleteList = document.getElementById('autocompleteList');
+
+  let selectedIndex = -1;  // Navigation clavier dans l'autocomplétion
+  let searchTimeout;
+  let currentSuggestions = [];
+
+  // ── Couleurs selon direction ────────────────────────────────────────────────
   function updateLangColors() {
     const direction = directionInput.value;
     if (direction === 'fr-sn') {
@@ -225,153 +239,218 @@
       textarea.name = 'phrase_soninke';
     }
   }
-  
+
   updateLangColors();
-  
-  // Swap languages
-  document.getElementById('swapLanguages').addEventListener('click', function() {
-    const btn = this;
-    btn.style.transform = 'rotate(180deg)';
-    setTimeout(() => btn.style.transform = '', 300);
-    
-    // Swap direction
+
+  // ── Swap langues ─────────────────────────────────────────────────────────────
+  document.getElementById('swapLanguages').addEventListener('click', function () {
+    this.style.transform = 'rotate(180deg)';
+    setTimeout(() => this.style.transform = '', 300);
     directionInput.value = directionInput.value === 'fr-sn' ? 'sn-fr' : 'fr-sn';
-    
-    // Swap language labels
     const lang1HTML = lang1.innerHTML;
     lang1.innerHTML = lang2.innerHTML;
     lang2.innerHTML = lang1HTML;
-    
-    // Update colors and placeholder
     updateLangColors();
-    
-    // Clear text
     textarea.value = '';
     charCount.textContent = '0/500';
-    document.getElementById('suggestionsContainer').classList.add('hidden');
+    hideAutocomplete();
   });
-  
-  // Character counter
-  textarea.addEventListener('input', function() {
+
+  // ── Compteur caractères ──────────────────────────────────────────────────────
+  textarea.addEventListener('input', function () {
     const length = this.value.length;
     charCount.textContent = `${length}/500`;
     charCount.classList.toggle('text-orange-500', length > 450);
-    
-    const suggestionsContainer = document.getElementById('suggestionsContainer');
-    suggestionsContainer.classList.toggle('hidden', length < 2);
+    if (length >= 2) {
+      fetchSuggestions(this.value);
+    } else {
+      hideAutocomplete();
+    }
   });
-  
-  // Clear input
-  document.getElementById('clearInput').addEventListener('click', function() {
+
+  // ── Autocomplétion ───────────────────────────────────────────────────────────
+  function fetchSuggestions(phrase) {
+    clearTimeout(searchTimeout);
+    searchTimeout = setTimeout(() => {
+      const direction = directionInput.value;
+      fetch(`{% url "suggestions" %}?phrase=${encodeURIComponent(phrase)}&direction=${direction}`)
+        .then(r => r.json())
+        .then(data => {
+          currentSuggestions = data;
+          renderAutocomplete(data);
+        })
+        .catch(() => hideAutocomplete());
+    }, 250);
+  }
+
+  function renderAutocomplete(suggestions) {
+    if (!suggestions || suggestions.length === 0) {
+      hideAutocomplete();
+      return;
+    }
+    selectedIndex = -1;
+    autocompleteList.innerHTML = suggestions.map((s, i) => `
+      <div
+        class="autocomplete-item flex items-center justify-between gap-3 px-4 py-3 cursor-pointer hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"
+        data-index="${i}"
+        data-value="${s.mot}"
+      >
+        <div class="flex items-center gap-3 min-w-0">
+          <i class="fas fa-language text-xs text-blue-400 flex-shrink-0"></i>
+          <span class="text-sm font-medium text-gray-800 dark:text-gray-200 truncate">
+            ${highlightMatch(s.mot, textarea.value)}
+          </span>
+        </div>
+        <span class="text-xs text-gray-400 dark:text-gray-500 flex-shrink-0 italic">
+          ${s.traduction}
+        </span>
+      </div>
+    `).join('');
+    autocompleteContainer.classList.remove('hidden');
+
+    autocompleteList.querySelectorAll('.autocomplete-item').forEach(item => {
+      item.addEventListener('mousedown', function (e) {
+        e.preventDefault();
+        selectSuggestion(this.dataset.value);
+      });
+    });
+  }
+
+  function highlightMatch(text, query) {
+    if (!query) return text;
+    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return text.replace(new RegExp(`(${escaped})`, 'gi'),
+      '<strong class="text-blue-600 dark:text-blue-400">$1</strong>');
+  }
+
+  function hideAutocomplete() {
+    autocompleteContainer.classList.add('hidden');
+    autocompleteList.innerHTML = '';
+    selectedIndex = -1;
+    currentSuggestions = [];
+  }
+
+  function selectSuggestion(value) {
+    textarea.value = value;
+    charCount.textContent = `${value.length}/500`;
+    hideAutocomplete();
+    textarea.focus();
+  }
+
+  // ── Navigation clavier dans l'autocomplétion ─────────────────────────────────
+  textarea.addEventListener('keydown', function (e) {
+    const items = autocompleteList.querySelectorAll('.autocomplete-item');
+    if (!autocompleteContainer.classList.contains('hidden') && items.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        selectedIndex = Math.min(selectedIndex + 1, items.length - 1);
+        updateHighlight(items);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        selectedIndex = Math.max(selectedIndex - 1, -1);
+        updateHighlight(items);
+        return;
+      }
+      if (e.key === 'Enter' && selectedIndex >= 0) {
+        e.preventDefault();
+        const s = currentSuggestions[selectedIndex]; selectSuggestion(typeof s === 'object' ? s.mot : s);
+        return;
+      }
+      if (e.key === 'Escape') {
+        hideAutocomplete();
+        return;
+      }
+    }
+  });
+
+  function updateHighlight(items) {
+    items.forEach((item, i) => {
+      item.classList.toggle('bg-blue-50', i === selectedIndex);
+      item.classList.toggle('dark:bg-blue-900/30', i === selectedIndex);
+    });
+    if (selectedIndex >= 0) {
+      const s = currentSuggestions[selectedIndex];
+      textarea.value = typeof s === 'object' ? s.mot : s;
+    }
+  }
+
+  // Fermer si clic en dehors
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest('#autocompleteContainer') && e.target !== textarea) {
+      hideAutocomplete();
+    }
+  });
+
+  // ── Effacer ──────────────────────────────────────────────────────────────────
+  document.getElementById('clearInput').addEventListener('click', function () {
     textarea.value = '';
     textarea.focus();
     charCount.textContent = '0/500';
-    document.getElementById('suggestionsContainer').classList.add('hidden');
+    hideAutocomplete();
   });
-  
-  // Voice input
-  document.getElementById('voiceInput').addEventListener('click', function() {
+
+  // ── Saisie vocale ────────────────────────────────────────────────────────────
+  document.getElementById('voiceInput').addEventListener('click', function () {
     if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
       const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
       const recognition = new SpeechRecognition();
-      recognition.lang = directionInput.value === 'fr-sn' ? 'fr-FR' : 'fr-FR';
+      recognition.lang = 'fr-FR';
       recognition.continuous = false;
-      
       this.innerHTML = '<i class="fas fa-microphone-slash text-red-500"></i>';
-      
       recognition.onresult = (event) => {
         textarea.value = event.results[0][0].transcript;
         textarea.dispatchEvent(new Event('input'));
       };
-      
       recognition.onend = () => {
         document.getElementById('voiceInput').innerHTML = '<i class="fas fa-microphone"></i>';
       };
-      
       recognition.start();
     } else {
-      swal('Désolé', 'La reconnaissance vocale n\'est pas supportée', 'info');
+      alert('La reconnaissance vocale n'est pas supportée sur ce navigateur.');
     }
   });
-  
-  // Copy translation
+
+  // ── Copier la traduction ─────────────────────────────────────────────────────
   function copyTranslation(text) {
     navigator.clipboard.writeText(text).then(() => {
-      swal('✅ Copié !', 'Traduction copiée dans le presse-papier', 'success');
-    }).catch(() => {
-      swal('Erreur', 'Impossible de copier le texte', 'error');
-    });
+      // Feedback visuel temporaire
+      const btn = event.currentTarget;
+      const original = btn.innerHTML;
+      btn.innerHTML = '<i class="fas fa-check"></i><span class="text-sm font-medium">Copié !</span>';
+      setTimeout(() => btn.innerHTML = original, 1500);
+    }).catch(() => alert('Impossible de copier le texte'));
   }
-  
-  // Form loading state
+
+  // ── Synthèse vocale ──────────────────────────────────────────────────────────
+  function speakText(text) {
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = 'fr-FR';
+      utterance.rate = 0.8;
+      speechSynthesis.speak(utterance);
+    }
+  }
+
+  // ── Chargement du formulaire ─────────────────────────────────────────────────
   const form = document.getElementById('translationForm');
   const translateBtn = document.getElementById('translateBtn');
-  
-  form.addEventListener('submit', function() {
+
+  form.addEventListener('submit', function () {
+    hideAutocomplete();
     translateBtn.innerHTML = `
       <svg class="animate-spin h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
         <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
         <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
       </svg>
-      <span>Traduction...</span>
+      <span>Traduction en cours...</span>
     `;
     translateBtn.disabled = true;
   });
-  
-  // AJAX Suggestions
-  let searchTimeout;
-  textarea.addEventListener('input', function() {
-    const phrase = this.value;
-    clearTimeout(searchTimeout);
-    
-    const suggestionsSelect = document.getElementById('suggestions');
-    
-    if (phrase.length >= 2) {
-      suggestionsSelect.innerHTML = '<option value="">🔍 Recherche...</option>';
-      
-      searchTimeout = setTimeout(() => {
-        fetch('{% url "suggestions" %}?phrase=' + encodeURIComponent(phrase) + '&direction=' + directionInput.value)
-          .then(response => response.json())
-          .then(data => {
-            let options = '<option value="">💡 ' + data.length + ' suggestion(s)</option>';
-            data.forEach(value => {
-              options += '<option value="' + value + '">📝 ' + value + '</option>';
-            });
-            suggestionsSelect.innerHTML = options;
-          })
-          .catch(error => {
-            console.error('Erreur:', error);
-            suggestionsSelect.innerHTML = '<option value="">❌ Erreur</option>';
-          });
-      }, 300);
-    } else {
-      suggestionsSelect.innerHTML = '<option value="">💡 Suggestions...</option>';
-    }
-  });
-  
-  // Select suggestion
-  document.getElementById('suggestions').addEventListener('change', function() {
-    const selectedValue = this.value;
-    if (selectedValue && !selectedValue.includes('suggestion')) {
-      textarea.value = selectedValue;
-      textarea.focus();
-      textarea.dispatchEvent(new Event('input'));
-    }
-  });
-  
-  // Speech synthesis
-  function speakText(text) {
-    if ('speechSynthesis' in window) {
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = 'fr-FR';
-      utterance.rate = 0.8;
-      speechSynthesis.speak(utterance);
-    } else {
-      swal('Désolé', 'La synthèse vocale n\'est pas supportée', 'info');
-    }
-  }
-  
-  // Auto-focus
+
+  // ── Focus ────────────────────────────────────────────────────────────────────
   window.addEventListener('load', () => textarea.focus());
 </script>
 {% endblock %}
